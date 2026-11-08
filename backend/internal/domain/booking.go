@@ -12,6 +12,8 @@ const (
 	BookingStatusCancelled BookingStatus = "cancelled"
 
 	BookingStatusCompleted BookingStatus = "completed"
+
+	BookingStatusExpired BookingStatus = "expired"
 )
 
 type Booking struct {
@@ -29,4 +31,6 @@ type Booking struct {
 
 	CreatedAt time.Time
 	UpdatedAt time.Time
+
+	ExpiresAt *time.Time
 }

@@ -2,10 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/babenskidanchik/luggage-platform/backend/internal/auth"
+	"github.com/babenskidanchik/luggage-platform/backend/internal/booking"
 	"github.com/babenskidanchik/luggage-platform/backend/internal/config"
 	"github.com/babenskidanchik/luggage-platform/backend/internal/database"
 	"github.com/babenskidanchik/luggage-platform/backend/internal/httpapi"
@@ -67,6 +73,21 @@ func main() {
 	verificationRepostiory :=
 		repository.NewPhoneVerificationRepository(db, phoneProtector)
 
+	bookingRepository := repository.NewBookingRepository(db)
+
+	expirationWorker := booking.NewExpirationWorker(
+		bookingRepository,
+	)
+
+	appCtx, stopApp := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stopApp()
+
+	go expirationWorker.Run(appCtx)
+
 	authService := auth.NewService(
 		sessionRepository,
 		userRepository,
@@ -98,9 +119,42 @@ func main() {
 		cfg.Environment,
 	)
 
-	log.Printf("API listening on port %s", cfg.Port)
+	server := &http.Server{
+		Addr:    ":" + cfg.Port,
+		Handler: router,
+	}
 
-	if err := router.Run(":" + cfg.Port); err != nil {
-		log.Fatalf("run server: %v:", err)
+	serverErrors := make(chan error, 1)
+
+	go func() {
+		log.Printf("API listening on port %s", cfg.Port)
+
+		if err := server.ListenAndServe(); err != nil &&
+			!errors.Is(err, http.ErrServerClosed) {
+			serverErrors <- err
+		}
+	}()
+
+	select {
+	case <-appCtx.Done():
+		log.Println("shutting down application")
+
+		shutdownCtx, shutdownCancel := context.WithTimeout(
+			context.Background(),
+			10*time.Second,
+		)
+		defer shutdownCancel()
+
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("HTTP server shutdown: %v", err)
+
+			if closeErr := server.Close(); closeErr != nil {
+				log.Printf("HTTP server close: %v", closeErr)
+			}
+		}
+
+	case err := <-serverErrors:
+		stopApp()
+		log.Fatalf("run HTTP server: %v", err)
 	}
 }

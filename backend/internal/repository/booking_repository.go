@@ -89,7 +89,13 @@ func (r *BookingRepository) Create(
 		SELECT COALESCE(SUM(luggage_count), 0)
 		FROM bookings
 		WHERE hotel_id = CAST($1 AS uuid)
-			AND status IN ('pending', 'confirmed')
+			AND (
+				status = 'confirmed'
+				OR (
+					status = 'pending'
+					AND expires_at > NOW()
+				)
+			)
 			AND starts_at < $3
 			AND ends_at > $2
 	`
@@ -122,7 +128,8 @@ func (r *BookingRepository) Create(
 			luggage_count,
 			starts_at, 
 			ends_at, 
-			status
+			status,
+			expires_at
 		)	
 		VALUES (
 			CAST($1 AS uuid),
@@ -130,7 +137,8 @@ func (r *BookingRepository) Create(
 			$3,
 			$4,
 			$5,
-			'confirmed'
+			'pending'
+			NOW() + INTERVAL '15 minutes'
 		)
 		RETURNING
 			CAST(id AS text),
@@ -141,7 +149,8 @@ func (r *BookingRepository) Create(
 			ends_at,
 			status,
 			created_at,
-			updated_at
+			updated_at,
+			expires_at
 	`
 
 	var result domain.Booking
@@ -164,6 +173,7 @@ func (r *BookingRepository) Create(
 		&result.Status,
 		&result.CreatedAt,
 		&result.UpdatedAt,
+		&result.ExpiresAt,
 	)
 
 	if err != nil {
@@ -181,4 +191,33 @@ func (r *BookingRepository) Create(
 	}
 
 	return &result, nil
+}
+
+func (r *BookingRepository) ExpirePending(
+	ctx context.Context,
+) (int64, error) {
+	const query = `
+		UPDATE bookings
+		SET 
+			status = 'expired',
+			updated_at = NOW()
+		WHERE id IN (
+			SELECT id 
+			FROM bookings 
+			WHERE status = 'pending'
+				AND expires_at <= NOW()
+			LIMIT 1000
+			FOR UPDATE SKIP LOCKED 
+		)
+	`
+
+	result, err := r.db.Exec(ctx, query)
+	if err != nil {
+		return 0, fmt.Errorf(
+			"expire pending booking: %w",
+			err,
+		)
+	}
+
+	return result.RowsAffected(), nil
 }
